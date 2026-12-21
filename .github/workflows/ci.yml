@@ -120,9 +120,18 @@ jobs:
       - name: Check health and version
         run: |
           set -eo pipefail
-          curl -fsS --retry 6 --retry-connrefused --retry-delay 1 --max-time 3 http://localhost:8000/health | tee health.json
-          jq -e '.status == "ok"' health.json
-          curl -fsS --max-time 3 http://localhost:8000/ | tee index.json
+          for attempt in {1..10}; do
+            if code=$(curl -sS --max-time 3 -o health.json -w '%{http_code}' http://127.0.0.1:8000/health); then
+              echo "GET /health HTTP $code"
+              cat health.json
+              test "$code" = 200
+              jq -e '.status == "ok"' health.json
+              break
+            fi
+            if [ "$attempt" = 10 ]; then exit 1; fi
+            sleep 1
+          done
+          curl -fsS --max-time 3 http://127.0.0.1:8000/ | tee index.json
           jq -e --arg expected "$EXPECTED" '.version == $expected' index.json
 
       - name: Show container logs
