@@ -1,7 +1,7 @@
 # СЛОМАННЫЙ workflow для задания lesson2/task04.
 # Здесь спрятаны ТРИ ошибки. Workflow не запустится / не допушит образ.
 # Найдите и исправьте все три — подсказок нет, логи GitHub Actions помогут.
-name: ci
+name: Task 4 - Debug pipeline
 
 on:
   push:
@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r app/requirements-dev.txt
-        - run: ruff check app
+      - run: ruff check app
       - run: pytest app/tests -v
 
   docker:
