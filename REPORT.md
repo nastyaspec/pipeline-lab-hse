@@ -16,7 +16,7 @@
 
 Локальная среда - macOS 26.4 (Apple Silicon). Использованы Python 3.12.16, Docker Engine 29.10.2, Docker Compose 5.8.1 и JFrog CLI 2.138.1.
 
-В конфигурации JFrog Container Registry и PostgreSQL предусмотрены отдельные тома. Пароль PostgreSQL передается через переменную окружения. При первом запуске из корня проекта локальные файлы создаются один раз.
+Для JCR и PostgreSQL настроены отдельные тома. Пароль PostgreSQL передается через переменную окружения. При первом запуске из корня проекта локальные файлы создаются один раз.
 
 ```bash
 mkdir -p jcr-keys
@@ -32,6 +32,10 @@ curl -fsS localhost:8081/artifactory/api/system/ping
 ```
 
 Контейнеры `artifactory` и `artifactory-postgres` перешли в состояние `healthy`. API вернул `OK`.
+
+Для запуска [скрипта релиза](scripts/release.sh) нужны `jq`, настроенный JFrog CLI с идентификатором конфигурации `pipeline-lab` и авторизация Docker в локальном Artifactory (`docker login localhost:8081`). Виртуальный репозиторий `docker` включает удаленный `docker-ghcr`. Для проверки и публикации релизов нужны два локальных Docker-репозитория, `docker-staging-local` и `docker-release-local`.
+
+Для воспроизведения резервной загрузки нужен клон проекта через Git с релизными тегами. Скрипт определяет коммит по тегу `vX.Y.Z`. В ZIP нет истории Git. В существующем клоне недостающие теги можно получить командой `git fetch --tags`.
 
 ### Локальная проверка приложения
 
@@ -58,7 +62,7 @@ $ curl localhost:8000/health
 
 ### Проверки и сборка в GitHub Actions
 
-При push в main запускается [ci.yml](.github/workflows/ci.yml). В [первом прогоне](https://github.com/nastyaspec/pipeline-lab-hse/actions/runs/50500849552) Ruff завершился без ошибок, pytest вернул `3 passed in 0.14s`. После успешной проверки запускается задание docker. Хеш коммита передается в APP_VERSION и используется как тег образа.
+При push в main запускается [ci.yml](.github/workflows/ci.yml). В [первом прогоне](https://github.com/nastyaspec/pipeline-lab-hse/actions/runs/50500849552) Ruff завершился без ошибок, pytest вернул `3 passed in 0.14s`. В [запуске №2](https://github.com/nastyaspec/pipeline-lab-hse/actions/runs/50502437308) после проверки кода впервые прошла сборка Docker-образа. На этом этапе хеш коммита передавался в `APP_VERSION` и использовался как тег образа.
 
 [Запуск CI](screenshots/lesson1-ci-start.png) · [Результаты pytest](screenshots/lesson1-pytest.png) · [Сборка Docker](screenshots/lesson1-docker.png)
 
@@ -83,7 +87,7 @@ Digest загруженного образа совпал с GHCR (`sha256:5a3ef
 
 ### Деплой
 
-Для запуска на Apple Silicon в [Compose](docker-compose.deploy.yml) указана платформа опубликованного образа `linux/amd64`. Приложение запущено из корня проекта отдельно от стенда JCR.
+На первом занятии Compose запускал образ с тегом `latest` из виртуального репозитория `docker`. Для Apple Silicon указана платформа образа `linux/amd64`. Приложение запущено из корня проекта отдельно от стенда JCR.
 
 ```console
 $ docker compose -p pipeline-deploy -f docker-compose.deploy.yml up -d
@@ -102,7 +106,7 @@ demo-app   localhost:8081/docker/nastyaspec/pipeline-lab-hse:latest   Up 47 seco
 
 ### Задание 1. Кеширование зависимостей и слоев Docker
 
-В [ci.yml](.github/workflows/ci.yml) ключ кеша pip зависит от файла зависимостей. BuildKit сохраняет слои в кеше GitHub Actions и получает их при следующей сборке.
+Ключ кеша pip формируется по `app/requirements-dev.txt`. В [ci.yml](.github/workflows/ci.yml) BuildKit сохраняет слои в кеше GitHub Actions и получает их при следующей сборке.
 
 ```yaml
 # lint-test
@@ -132,7 +136,7 @@ demo-app   localhost:8081/docker/nastyaspec/pipeline-lab-hse:latest   Up 47 seco
 
 Время задачи docker сократилось на 24 с (41%), а самой сборки на 14 с (74%).
 
-Для публикации выбрала отдельный шаг docker/build-push-action с `push: true`. Он запускается после проверки Trivy, поэтому при обнаружении критической уязвимости публикация пропускается.
+На этом этапе для публикации использовала отдельный шаг `docker/build-push-action` с `push: true`. Так публикация выполнялась только после успешной проверки Trivy.
 
 ### Задание 2. Версия из Git-тега
 
@@ -151,7 +155,7 @@ demo-app   localhost:8081/docker/nastyaspec/pipeline-lab-hse:latest   Up 47 seco
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
 ```
 
-В этом задании после проверки Trivy публикую уже собранный образ командой `docker push` для каждого тега из списка metadata-action. Повторная сборка для публикации не требуется.
+После подключения `docker/metadata-action` заменила отдельный шаг сборки и публикации на цикл с `docker push` для каждого сформированного тега. Итоговый workflow публикует проверенный Trivy образ без повторной сборки.
 
 В GHCR у релизного образа видны теги `0.1.0` и `sha-b0c0de5`. Тег `latest` остался у предыдущей сборки из main.
 
@@ -178,7 +182,12 @@ $ curl localhost:8080
 
 Для повторного запуска добавила `ignore-unfixed: true`. Этот фильтр исключает из результатов находки без доступного исправления. Сами уязвимости остаются в образе.
 
-В [повторном прогоне](https://github.com/nastyaspec/pipeline-lab-hse/actions/runs/50768936324/job/156666677733) Trivy показал 0 находок HIGH и CRITICAL с доступным исправлением для Debian 13.8 и всех проверенных пакетов Python. Задание docker завершилось успешно за 40 с. После фильтрации не осталось CVE, для которых можно указать исправленную версию. Поэтому я не добавляла исключения в .trivyignore и не меняла Dockerfile. При следующих сборках Trivy снова проверит наличие исправлений.
+В [повторном прогоне](https://github.com/nastyaspec/pipeline-lab-hse/actions/runs/50768936324/job/156666677733) Trivy проверил Debian 13.8 и пакеты Python. Задание docker завершилось успешно за 40 с. После фильтрации исправляемых уязвимостей HIGH и CRITICAL не осталось. Поэтому файл [.trivyignore](.trivyignore) содержит только комментарии. Новые находки проверяются при каждой сборке.
+
+```text
+# No CVE exceptions. Run 50768936324 found no fixable HIGH or CRITICAL issues.
+# Review new findings on every build before considering a time-limited exception.
+```
 
 ![Сводка Trivy после фильтрации](screenshots/task03-filtered.png)
 
@@ -252,7 +261,7 @@ $ curl localhost:8080
 
 В [скрипте](scripts/release.sh) команда `jf rt docker-promote` принимает имя образа, исходный и целевой репозитории. Параметр `--source-tag` ограничивает операцию одной версией, а `--copy=true` сохраняет копию в staging.
 
-При прямом push в release можно случайно загрузить другой локальный образ. При promotion Artifactory копирует уже проверенную версию внутри реестра без повторной сборки. Скрипт дополнительно сравнивает идентификаторы образов в staging и release. [Compose](docker-compose.deploy.yml) запускает приложение только из docker-release-local.
+При прямом push в release можно случайно загрузить другой локальный образ. При promotion Artifactory копирует проверенный образ из staging в release без пересборки. Скрипт дополнительно сравнивает идентификаторы образов в staging и release. [Compose](docker-compose.deploy.yml) запускает приложение только из docker-release-local.
 
 Оба локальных Docker-репозитория создала через интерфейс JFrog. После проверки версии 0.1.0 в staging выполнила перенос и проверила результат.
 
@@ -264,9 +273,13 @@ Found 10 artifacts.
 
 Digest образа в staging и release совпал. Контейнер запустился из `localhost:8081/docker-release-local/pipeline-lab:0.1.0`. После первой неудачной попытки подключения повторный запрос к /health вернул `{"status":"ok"}`, а ответ / подтвердил версию 0.1.0. Весь скрипт от загрузки до проверки занял 24 с.
 
-![Перенос, список файлов release и проверка контейнера](screenshots/task06-promotion.png)
+![Проверка в staging и перенос версии 0.1.0](screenshots/task06-promotion.png)
+
+![Файлы release и проверка контейнера 0.1.0](screenshots/task06-release.png)
 
 ### Задание 7. Откат на предыдущую версию
+
+В версии 1.0.0 добавила поле `api_version` в ответ `GET /` и четвертый тест [test_api_version](app/tests/test_app.py). Он проверяет, что значение поля равно `"v1"`.
 
 Перед обновлением запрос к `http://localhost:8080/` вернул `{"service":"demo-app","version":"0.1.0"}`. При первом запуске `bash scripts/rollback-demo.sh 1.0.0 0.1.0` Artifactory вернул `not found` для тега 1.0.0. Скрипт остановился до смены контейнера.
 
@@ -284,26 +297,28 @@ After rollback:  {"service":"demo-app","version":"0.1.0"}
 Rollback including checks: 5 s
 ```
 
-![Перенос, ответы curl до и после отката и повторный деплой](screenshots/task07-rollback.png)
+![Проверка и перенос версии 1.0.0](screenshots/task07-promotion.png)
+
+![Ответы curl до и после отката и повторный деплой](screenshots/task07-rollback.png)
 
 ### Задание 8. Полный цикл
 
-Для коммита `c30c112` успешно прошли оба запуска CI. Сборка main заняла 1 мин 14 с, сборка v1.0.0 заняла 1 мин 27 с.
+Для коммита `c30c112` успешно прошли оба запуска CI. Запуск для `main` занял 1 мин 14 с, [запуск для v1.0.0](https://github.com/nastyaspec/pipeline-lab-hse/actions/runs/50779582292) занял 1 мин 27 с. [Основной workflow №23](https://github.com/nastyaspec/pipeline-lab-hse/actions/runs/50783620107) для коммита `a19be4d` также прошел успешно.
 
 ![Запуски main и v1.0.0](screenshots/task08-ci.png)
 ![Теги 1.0.0 и sha-c30c112 в GHCR](screenshots/task08-ghcr.png)
 
-При загрузке из GHCR по тегу `1.0.0` и через Artifactory по тегу `sha-c30c112` Docker показал одинаковый digest `sha256:9c8d7b27dc2eb46f232239d35c26c191d837a690ef0efdae6472cae1ad112a73`. Скрипт повторяет запрос по версии. Если он снова завершается ошибкой, скрипт получает образ через Artifactory по тегу коммита и сверяет ID с релизом из GHCR до отправки в staging.
+Artifactory вернул `not found` для тега `1.0.0`. При повторной проверке образ уже был доступен в GHCR. Возможно, Artifactory сохранил в кеше предыдущий ответ об отсутствии тега. По логам это подтвердить нельзя. При загрузке из GHCR по тегу `1.0.0` и через Artifactory по тегу `sha-c30c112` Docker показал одинаковый digest `sha256:9c8d7b27dc2eb46f232239d35c26c191d837a690ef0efdae6472cae1ad112a73`.
 
-В `.github/workflows` остался только `ci.yml`. В `.trivyignore` нет исключений. В комментарии указаны результат сканирования и порядок проверки новых уязвимостей.
+При ошибке загрузки по версии скрипт повторяет запрос через 3 с. После второй ошибки он загружает релиз напрямую из GHCR для сравнения и получает образ через Artifactory по тегу с префиксом `sha-` и первыми семью символами хеша коммита. Если ID образов различаются, скрипт останавливается. При совпадении в staging отправляется образ из Artifactory. Для деплоя и отката Compose использует только `docker-release-local`.
 
 После проверки в staging команда `jf rt docker-promote` скопировала образ 1.0.0 в `docker-release-local`. Digest в обоих репозиториях совпал. После демонстрации отката команда `bash scripts/release.sh deploy 1.0.0` за 5 с снова запустила контейнер из release. Compose показал статус Up, запрос к `/health` вернул `{"status":"ok"}`, а запрос к `/` подтвердил версию 1.0.0.
 
-[Вывод promotion и Docker Compose](screenshots/task07-rollback.png)
+[Перенос 1.0.0](screenshots/task07-promotion.png) · [Вывод Docker Compose](screenshots/task07-rollback.png)
 
 #### Обновление до 1.0.1 и откат
 
-Для тега `v1.0.1` использовала готовый образ из Artifactory. После проверки в staging скрипт перенес его в release без пересборки. В обоих репозиториях digest совпал. После каждого запуска первый запрос получил пустой ответ, затем `/health` вернул `{"status":"ok"}`.
+После [успешного запуска v1.0.1](https://github.com/nastyaspec/pipeline-lab-hse/actions/runs/50782189398) использовала готовый образ из Artifactory. После проверки в staging скрипт перенес его в release без пересборки. В обоих репозиториях digest совпал. После каждого запуска первый запрос получил пустой ответ, затем `/health` вернул `{"status":"ok"}`.
 
 ```console
 $ bash scripts/rollback-demo.sh 1.0.1 1.0.0
@@ -313,7 +328,9 @@ After rollback:  {"api_version":"v1","service":"demo-app","version":"1.0.0"}
 Rollback including checks: 6 s
 ```
 
-Сам откат занял 5 с, с дополнительной проверкой версии получилось 6 с при лимите в одну минуту. После отката Compose показал статус Up для контейнера `demo-app` из `docker-release-local/pipeline-lab:1.0.0`.
+Откат занял 5 с, вместе с проверкой версии - 6 с. После отката Compose показал статус Up для контейнера `demo-app` из `docker-release-local/pipeline-lab:1.0.0`.
+
+![Проверка в staging и перенос версии 1.0.1](screenshots/task08-promotion.png)
 
 ![Деплой 1.0.1 и возврат к 1.0.0](screenshots/task08-rollback.png)
 
@@ -321,12 +338,16 @@ Rollback including checks: 6 s
 
 | Пункт | Результат | Подтверждение |
 | --- | --- | --- |
-| Workflow | В каталоге остался только `ci.yml` | [Список файлов](screenshots/task08-checklist.png) |
-| Trivy | В `.trivyignore` указана причина отсутствия исключений | [Комментарии](screenshots/task08-checklist.png) |
+| Workflow | В каталоге остался только `ci.yml` | [Список файлов](screenshots/task08-workflows.png) |
+| Trivy | В `.trivyignore` указана причина отсутствия исключений | [Комментарии](screenshots/task08-trivyignore.png) |
 | CI | Оба запуска для main и v1.0.0 прошли успешно | [GitHub Actions](screenshots/task08-ci.png) |
-| Деплой | Compose получает образ из `docker-release-local` | [Конфигурация](screenshots/task08-checklist.png) |
+| Деплой | Compose получает образ из `docker-release-local` | [Конфигурация](screenshots/task08-deploy.png) |
 | Откат | Возврат к 1.0.0 с проверками занял 6 с | [Замер времени](screenshots/task08-rollback.png) |
 
-Скрипт передает версию через `IMAGE_TAG`. Значение 0.1.0 в файле Compose используется по умолчанию. После отката запрос к `/health` вернул `{"status":"ok"}`, а запрос к `/` подтвердил версию 1.0.0.
+Скрипт передает версию через `IMAGE_TAG`. Compose использует значение `0.1.0` только при пустой или незаданной переменной.
 
-![Список workflow, настройки Trivy и Compose, ответы сервиса после отката](screenshots/task08-checklist.png)
+![Содержимое .github/workflows](screenshots/task08-workflows.png)
+
+![Содержимое .trivyignore](screenshots/task08-trivyignore.png)
+
+![Источник образа в docker-compose.deploy.yml](screenshots/task08-deploy.png)
