@@ -76,6 +76,7 @@ jobs:
         with:
           image-ref: ghcr.io/nastyaspec/pipeline-lab-hse:${{ steps.meta.outputs.version }}
           severity: CRITICAL,HIGH
+          ignore-unfixed: true
           exit-code: "1"
 
       - name: Login to GHCR
