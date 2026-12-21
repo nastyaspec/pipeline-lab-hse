@@ -32,7 +32,21 @@ if [[ "$mode" == promote ]]; then
     fi
   done
   [[ "$missing" == 0 ]] || exit 1
-  docker pull --platform linux/amd64 "$source_image"
+  if ! docker pull --platform linux/amd64 "$source_image"; then
+    sleep 3
+    if ! docker pull --platform linux/amd64 "$source_image"; then
+      # A new version tag may still be cached as missing by Artifactory.
+      origin="ghcr.io/nastyaspec/pipeline-lab-hse:$IMAGE_TAG"
+      docker pull --platform linux/amd64 "$origin"
+      commit=$(git rev-parse --verify "v$IMAGE_TAG^{commit}")
+      source_image="${source_image%:*}:sha-${commit:0:7}"
+      docker pull --platform linux/amd64 "$source_image"
+      [[ "$(docker image inspect -f '{{.Id}}' "$source_image")" == "$(docker image inspect -f '{{.Id}}' "$origin")" ]] || {
+        echo "Cached commit image differs from GHCR release" >&2
+        exit 1
+      }
+    fi
+  fi
   docker tag "$source_image" "$staged"
   docker push "$staged"
   docker pull --platform linux/amd64 "$staged"
