@@ -1,6 +1,6 @@
 services:
   app:
-    image: localhost:8081/docker/nastyaspec/pipeline-lab-hse:latest
+    image: localhost:8081/docker/nastyaspec/pipeline-lab-hse:${IMAGE_TAG:-latest}
     platform: linux/amd64
     container_name: demo-app
     ports:

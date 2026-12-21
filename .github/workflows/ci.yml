@@ -3,6 +3,7 @@ name: ci
 on:
   push:
     branches: [main]
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -34,20 +35,46 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
+      - name: Generate image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/nastyaspec/pipeline-lab-hse
+          flavor: latest=false
+          tags: |
+            type=sha
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Set application version
+        id: app
+        env:
+          RELEASE: ${{ steps.meta.outputs.version }}
+        run: |
+          version="$GITHUB_SHA"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ "$GITHUB_REF_NAME" != "v$RELEASE" ]]; then
+              echo "Expected a release tag such as v0.1.0" >&2
+              exit 1
+            fi
+            version="$RELEASE"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Build image
         uses: docker/build-push-action@v6
         with:
           context: app
           load: true
-          build-args: APP_VERSION=${{ github.sha }}
-          tags: ghcr.io/nastyaspec/pipeline-lab-hse:${{ github.sha }}
+          build-args: APP_VERSION=${{ steps.app.outputs.version }}
+          tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Scan image with Trivy
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ghcr.io/nastyaspec/pipeline-lab-hse:${{ github.sha }}
+          image-ref: ghcr.io/nastyaspec/pipeline-lab-hse:${{ steps.meta.outputs.version }}
           severity: CRITICAL
           exit-code: "1"
 
@@ -58,12 +85,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push image
-        uses: docker/build-push-action@v6
-        with:
-          context: app
-          push: true
-          build-args: APP_VERSION=${{ github.sha }}
-          tags: |
-            ghcr.io/nastyaspec/pipeline-lab-hse:${{ github.sha }}
-            ghcr.io/nastyaspec/pipeline-lab-hse:latest
+      - name: Push scanned image
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            docker push "$tag"
+          done <<< "$TAGS"
